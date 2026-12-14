@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "total-war-three-kingdoms-mcp": {
+      "command": "D:/Games/total-war-three-kingdoms-mcp/.venv/Scripts/python.exe",
+      "args": [
+        "-m",
+        "total_war_three_kingdoms_mcp",
+        "--bridge-dir",
+        "D:/SteamLibrary/steamapps/common/Total War THREE KINGDOMS"
+      ]
+    }
+  }
+}

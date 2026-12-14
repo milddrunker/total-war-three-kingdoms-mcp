@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling>=1.25,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "total-war-three-kingdoms-mcp"
+description = "MCP server and Lua campaign mod for Total War: THREE KINGDOMS. Read faction state, focus cities or armies, request research and end turns in single-player."
+version = "0.1.0"
+requires-python = ">=3.11"
+readme = "README.md"
+license = "MIT"
+dependencies = ["mcp>=1.26,<2", "Pillow>=11.3,<14", "pywin32>=308; sys_platform == 'win32'"]
+
+[project.optional-dependencies]
+test = ["lupa>=2.4,<3"]
+
+[project.scripts]
+total-war-three-kingdoms-mcp = "total_war_three_kingdoms_mcp.server:main"
+
+[project.urls]
+Repository = "https://github.com/milddrunker/total-war-three-kingdoms-mcp"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/total_war_three_kingdoms_mcp"]
+
+[tool.ruff]
+line-length = 104
