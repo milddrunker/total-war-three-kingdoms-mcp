@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
 import threading
@@ -87,20 +88,27 @@ class ThreeKingdomsBridge:
         for attempt in range(5):
             try:
                 with path.open("rb") as f:
+                    before = os.fstat(f.fileno())
                     data = f.read(_LIMIT + 1)
+                    after = os.fstat(f.fileno())
                 if len(data) > _LIMIT:
                     raise ValueError("Three Kingdoms snapshot exceeds 512 KiB")
-                doc = json.loads(data)
-                break
+                if (
+                    before.st_mtime_ns == after.st_mtime_ns
+                    and before.st_size == after.st_size == len(data)
+                ):
+                    doc = json.loads(data)
+                    break
             except FileNotFoundError:
                 raise RuntimeError(
                     f"Missing {_STATE}. Enable strategy_3k.pack, enter a single-player "
                     "campaign and set --bridge-dir to the directory containing the game EXE."
                 ) from None
             except (json.JSONDecodeError, UnicodeError, PermissionError, RecursionError):
-                if attempt == 4:
-                    raise RuntimeError("Cannot read a complete Three Kingdoms snapshot") from None
-                time.sleep(0.025)
+                pass
+            if attempt == 4:
+                raise RuntimeError("Cannot read a complete Three Kingdoms snapshot")
+            time.sleep(0.025)
         try:
             state = doc["state"]
             valid = (
@@ -108,6 +116,7 @@ class ThreeKingdomsBridge:
                 and type(doc["revision"]) is int
                 and 0 < doc["revision"] < 2**53
                 and type(doc["timestamp"]) is int
+                and ("heartbeat" not in doc or type(doc["heartbeat"]) is int)
                 and re.fullmatch(r"[0-9_]{1,40}", doc["session"])
                 and state["single_player"] is True
                 and type(state["player_turn"]) is bool
@@ -120,8 +129,12 @@ class ThreeKingdomsBridge:
             valid = False
         if not valid:
             raise RuntimeError("Invalid or incompatible Three Kingdoms snapshot")
-        if not -1 <= time.time() - doc["timestamp"] <= 6:
+        # Heartbeat-capable packs refresh the file even on an idle map. Use
+        # its host write time, keeping the original check for older packs.
+        timestamp = after.st_mtime if "heartbeat" in doc else doc["timestamp"]
+        if not -1 <= time.time() - timestamp <= 6:
             raise RuntimeError("Stale snapshot. Return to a live single-player campaign and refresh.")
+        doc["timestamp"] = int(timestamp)
         return doc
 
     def observe(self) -> dict:
