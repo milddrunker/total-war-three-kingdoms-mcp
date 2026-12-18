@@ -1,7 +1,8 @@
 -- Single-player campaign bridge. No network, dynamic code, arbitrary paths or RNG calls.
 local state_file = "strategy_3k_state.json"
 local request_file = "strategy_3k_request.txt"
-local session, revision, previous, receipt, last_write
+local session, revision, previous, receipt
+local heartbeat, sequence
 local started = false
 local array_mt = {}
 
@@ -126,6 +127,35 @@ local function read_request()
     return line:match("^sg3k%-1 ([%d_]+) (%d+) (%x+) (%d+) ([a-z_]+) ([%w_.%-]+)\n$")
 end
 
+-- A single-precision Lua number cannot increment a 16-digit revision. Keep
+-- the wire integer as decimal text and increment only its six-digit suffix.
+local function advance_revision(now)
+    sequence = (sequence + 1) % 1000000
+    revision = string.format("%.0f%06d", now, sequence)
+end
+
+-- os.time() and tonumber(expiry) can both round to 128-second boundaries.
+-- os.date without a timestamp reads the system clock directly. Split Unix
+-- seconds into thousands and a remainder so every integer fits in 24 bits.
+local function in_time(expiry, now)
+    if #expiry ~= 10 then return false end
+    local t = os.date and os.date("!*t")
+    if not t then
+        local deadline = tonumber(expiry)
+        return now + 1 ~= now and deadline >= now and deadline <= now + 5
+    end
+    local function leaps(y)
+        return math.floor(y / 4) - math.floor(y / 100) + math.floor(y / 400)
+    end
+    local days = (t.year - 1970) * 365 + leaps(t.year - 1) - leaps(1969) + t.yday - 1
+    -- Ten days contain exactly 864 thousand seconds.
+    local seconds = days % 10 * 86400 + t.hour * 3600 + t.min * 60 + t.sec
+    local thousands = math.floor(days / 10) * 864 + math.floor(seconds / 1000)
+    local delta = (tonumber(expiry:sub(1, -4)) - thousands) * 1000
+        + tonumber(expiry:sub(-3)) - seconds % 1000
+    return delta >= 0 and delta <= 5
+end
+
 local function tick()
     local model = cm:query_model()
     if not valid(model) or model:is_multiplayer() then return end
@@ -136,19 +166,19 @@ local function tick()
     local encoded = json(state)
     local changed = previous ~= encoded
     if changed then
-        revision = revision + 1
+        advance_revision(now)
         previous = encoded
     end
     local sid, rev, nonce, expiry, name, arg = read_request()
     if sid == session and #nonce == 24 and #arg <= 160 and
             (not receipt or receipt.nonce ~= nonce) then
         local accepted, status = false, "stale_revision"
-        if tonumber(expiry) < now or tonumber(expiry) > now + 5 then
+        if not in_time(expiry, now) then
             status = "expired"
-        elseif tonumber(rev) == revision then
+        elseif rev == revision then
             -- Consume before calling the game. Even a failed acknowledgement cannot
             -- cause a second call for this revision.
-            revision = revision + 1
+            advance_revision(now)
             local ok
             ok, accepted, status = pcall(apply, name, arg, state, centers, faction)
             if not ok then accepted, status = false, "game_api_error" end
@@ -162,16 +192,19 @@ local function tick()
         receipt = {nonce = nonce, accepted = accepted, status = status}
         changed = true
     end
-    if not changed and last_write == now then return end
+    -- Two polls per second. Publish changes immediately and refresh while idle
+    -- even when the numeric value of os.time() has not advanced.
+    heartbeat = (heartbeat + 1) % 1000000
+    if not changed and heartbeat % 2 == 0 then return end
     local envelope = '{"protocol":"sg3k-1","session":' .. quote(session)
-        .. ',"revision":' .. json(revision) .. ',"timestamp":' .. json(now)
+        .. ',"revision":' .. revision .. ',"timestamp":' .. json(now)
+        .. ',"heartbeat":' .. json(heartbeat)
         .. ',"receipt":' .. json(receipt) .. ',"state":' .. encoded .. '}\n'
     local f = io.open(state_file, "wb")
     if not f then error("snapshot not writable") end
     local ok = f:write(envelope)
     f:close()
     if not ok then error("snapshot write failed") end
-    last_write = now
 end
 
 local warned = false
@@ -192,8 +225,8 @@ local function start()
     end
     local now, counter = os.time(), math.floor(os.clock() * 1000000)
     session = string.format("%.0f_%.0f", now, counter)
-    revision = now * 1000000 + counter % 1000000
-    previous, receipt, last_write = nil, nil, nil
+    sequence, heartbeat = math.floor((os.clock() % 1) * 1000000), 0
+    previous, receipt = nil, nil
     cm:repeat_callback(poll, 0.5, "strategy_3k_poll")
     poll()
 end
